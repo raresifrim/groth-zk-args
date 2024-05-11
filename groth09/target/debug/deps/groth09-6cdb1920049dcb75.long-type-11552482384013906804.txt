@@ -1,0 +1,1 @@
+std::iter::FlatMap<std::iter::Zip<std::slice::Iter<'_, ark_ff::Fp<ark_ff::MontBackend<poly::FqConfig, 1>, 1>>, std::slice::Iter<'_, ark_ff::Fp<ark_ff::MontBackend<poly::FqConfig, 1>, 1>>>, ark_ff::Fp<ark_ff::MontBackend<poly::FqConfig, 1>, 1>, {closure@src/poly.rs:54:56: 54:64}>

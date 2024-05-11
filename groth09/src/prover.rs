@@ -1,0 +1,250 @@
+use ark_std::iterable::Iterable;
+
+use crate::commit::*;
+
+pub struct Prover {
+    //input vectors
+    x: Vec<RowVector>,
+    y: Vec<RowVector>,
+    //blinding factors
+    r: RowVector,
+    s: RowVector,
+    t: Fq,
+    //sum of dot_product output of inputs
+    z: Fq,
+    //challange from Verifier
+    e: Fq,
+    //randomizers
+    randoms: Randomizers,
+}
+
+//the prover should receive two sets of vectors as described in the groth09 paper
+//from here he will try to convince a verifier that z = Sum {xi * yi}
+//where xi,yi are vectors in the two beforementioned sets
+//the prover structure implements all main steps from minimal case, constant-round reduction and recursive case
+impl Prover {
+    //generate a prover structure for the minimal case with a product between two single vectors
+    //this is used when performing constant-round reduction to minimal case
+    pub fn new_minimal(x: RowVector, y: RowVector, r: Fq, s: Fq, t: Fq, z: Fq) -> Self {
+        let vec_x = vec![x];
+        let vec_y = vec![y];
+        let vec_r = RowVector::new_from_vec(vec![r]);
+        let vec_s = RowVector::new_from_vec(vec![s]);
+        Self {
+            x: vec_x,
+            y: vec_y,
+            r: vec_r,
+            s: vec_s,
+            t,
+            z,
+            e: Fq::from(0),
+            randoms: Randomizers::default(),
+        }
+    }
+
+    //generates a prover structure for a set of (x,y) vectors
+    pub fn new(x: &[u64], y: &[u64], n: usize) -> Self {
+        assert_eq!(x.len(), y.len());
+        assert!(n < x.len());
+        assert_eq!(x.len() % n, 0);
+
+        let mut xs = vec![];
+        let mut ys = vec![];
+        //n represents the number of vectors in the x,y sets
+        let size = if n == 1 { x.len() } else { x.len() / n }; //compute size of each vector
+
+        //generate first the random values for commitments and save them
+        let r = RowVector::random(n);
+        let s = RowVector::random(n);
+        let t = Fq::from(rand::random::<u64>());
+
+        let mut z = Fq::from(0);
+        for i in 0..n {
+            let tmpx = RowVector::new_from_array(&x[i * size..(i + 1) * size]);
+            xs.push(tmpx);
+            let tmpy = RowVector::new_from_array(&y[i * size..(i + 1) * size]);
+            ys.push(tmpy);
+            //as rust moves tmpx and tmpy, we must use the pushed values
+            z += xs[xs.len() - 1].dot_product(&ys[ys.len() - 1]);
+        }
+
+        Self {
+            x: xs,
+            y: ys,
+            z,
+            r,
+            s,
+            t,
+            e: Fq::from(0),
+            randoms: Randomizers::default(),
+        }
+    }
+
+    pub fn set_challange(&mut self, e: Fq) {
+        self.e = e;
+    }
+
+    //compute z as sum(xi * yi)
+    pub fn vector_product(&mut self) {
+        let z = self
+            .x
+            .iter()
+            .zip(self.y.iter())
+            .map(|(x, y)| x.dot_product(y))
+            .sum();
+        self.z = z;
+    }
+
+    pub fn generate_randoms(&mut self) {
+        //this should be used only when running the minimal case argument
+        self.randoms = Randomizers::new(self.x[0].len(), 2);
+    }
+
+    pub fn generate_tl(&mut self) {
+        //this should be used for constant-round reduction to minimal case
+        self.randoms.generate_t(2 * self.x.len() - 1);
+        //as specified in paper we must set element at position m-1 to the current t
+        //in our case m is the total number of vectors we commit to
+        self.randoms.update_t(self.x.len() - 1, self.t);
+    }
+
+    pub fn minimal_answer(&self) -> Answer {
+        minimal_answer(
+            self.e,
+            &self.x[0],
+            &self.y[0],
+            self.r.at(0),
+            self.s.at(0),
+            self.t,
+            &self.randoms,
+        )
+    }
+
+    pub fn minimal_commit(&self, ck: &Generators) -> Commitment {
+        minimal_commit(
+            &self.x[0],
+            &self.y[0],
+            self.z,
+            ck,
+            self.r.at(0),
+            self.s.at(0),
+            self.t,
+        )
+    }
+
+    pub fn const_round_commit(&self, ck: &Generators) -> Commitment {
+        Commitment::Long(LongCommitment::new(
+            &self.x,
+            &self.y,
+            self.z,
+            ck,
+            &self.r,
+            &self.s,
+            self.t,
+            &self.randoms.tl,
+        ))
+    }
+
+    //the constant_round answer actually returns the reduced openings as a new prover
+    //plus a new short commitment from the reduced long commitments
+    pub fn const_round_answer(&self, commit: &Commitment) -> (Prover, Commitment) {
+        let m = self.x.len();
+        let e = RowVector::vandermonde(self.e, m);
+        let long_commit = match commit {
+            Commitment::Long(x) => x,
+            Commitment::Short(_) => {
+                eprintln!("Should not pass a short commitment to this function!");
+                std::process::exit(1);
+            }
+        };
+        //generate all openening that use increasing order of vandermonde row of challange
+        let a = long_commit.a.vec_pow(&e);
+
+        let x: RowVector = self
+            .x
+            .iter()
+            .zip(e.get_vec().iter())
+            .map(|(x, e)| x.scalar_product(*e))
+            .collect::<Vec<RowVector>>()
+            .iter()
+            .fold(
+                RowVector::new_from_vec(vec![Fq::from(0u64); self.x[0].len()]),
+                |acc, x| acc.sum(x),
+            );
+
+        let r = self.r.dot_product(&e);
+
+        //now we compute openings that use vandermonde row reversed
+        let mut e = e.get_vec();
+        e.reverse();
+        let e = RowVector::new_from_vec(e);
+
+        let b = long_commit.b.vec_pow(&e);
+
+        let y: RowVector = self
+            .y
+            .iter()
+            .zip(e.get_vec().iter())
+            .map(|(x, e)| x.scalar_product(*e))
+            .collect::<Vec<RowVector>>()
+            .iter()
+            .fold(
+                RowVector::new_from_vec(vec![Fq::from(0u64); self.x[0].len()]),
+                |acc, x| acc.sum(x),
+            );
+
+        let s = self.s.dot_product(&e);
+
+        //finally generate openenings that use a l-size=2*m-1 vandermonde row of the challange
+        let e = RowVector::vandermonde(self.e, 2 * m - 1);
+        let c = long_commit.cl.vec_pow(&e);
+        let t = self.randoms.tl.dot_product(&e);
+
+        let mut zl: Vec<Fq> = vec![];
+        for l in 0..2 * m - 1 {
+            let mut z = Fq::from(0);
+            for i in 0..=l {
+                z += self.x[l - i].dot_product(&self.y[m - 1 - i])
+            }
+            zl.push(z);
+        }
+
+        let z = zl.iter().zip(e.get_vec().iter()).map(|(z, e)| z * e).sum();
+
+        let minimal_prover = Prover::new_minimal(x, y, r, s, t, z);
+        let short_commit = Commitment::Short(ShortCommitment::new(a, b, c));
+        (minimal_prover, short_commit)
+    }
+
+    pub fn recursive_round_answer() {}
+
+    pub fn recursive_round_commit() {}
+}
+
+//minimal case where we commit over a pair of vectors x,y and their vector product
+//and generate the commitments a,b,c for x,y,z=x*y
+//see section 4.1 of the groth09 paper
+pub fn minimal_commit(
+    x: &RowVector,
+    y: &RowVector,
+    z: Fq,
+    ck: &Generators,
+    r: Fq,
+    s: Fq,
+    t: Fq,
+) -> Commitment {
+    Commitment::Short(ShortCommitment::compute(x, y, z, ck, r, s, t))
+}
+
+//function that generates an Answer to the Verifier challanger in the minimal case argument
+pub fn minimal_answer(
+    e: Fq,
+    x: &RowVector,
+    y: &RowVector,
+    r: Fq,
+    s: Fq,
+    t: Fq,
+    randoms: &Randomizers,
+) -> Answer {
+    Answer::new(e, x, y, r, s, t, randoms)
+}
