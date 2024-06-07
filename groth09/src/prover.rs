@@ -4,16 +4,16 @@ use crate::commit::*;
 
 pub struct Prover {
     //input vectors
-    x: Vec<RowVector>,
-    y: Vec<RowVector>,
+    pub x: Vec<RowVector>,
+    pub y: Vec<RowVector>,
     //blinding factors
     r: RowVector,
     s: RowVector,
     t: Fq,
     //sum of dot_product output of inputs
-    z: Fq,
+    pub z: Fq,
     //challange from Verifier
-    e: Fq,
+    pub e: Fq,
     //randomizers
     randoms: Randomizers,
 }
@@ -80,12 +80,16 @@ impl Prover {
         }
     }
 
+    pub fn get_rst(&self) -> (&RowVector, &RowVector, Fq) {
+        (&self.r, &self.s, self.t)
+    }
+
     pub fn set_challange(&mut self, e: Fq) {
         self.e = e;
     }
 
     //compute z as sum(xi * yi)
-    pub fn vector_product(&mut self) {
+    pub fn vector_product(&mut self) -> Fq {
         let z = self
             .x
             .iter()
@@ -93,19 +97,38 @@ impl Prover {
             .map(|(x, y)| x.dot_product(y))
             .sum();
         self.z = z;
+        z
     }
 
-    pub fn generate_randoms(&mut self) {
+    //we return the generated Randomizers for testing purposes
+    pub fn generate_randoms(&mut self) -> &Randomizers {
         //this should be used only when running the minimal case argument
         self.randoms = Randomizers::new(self.x[0].len(), 2);
+        &self.randoms
     }
 
-    pub fn generate_tl(&mut self) {
+    pub fn generate_tl(&mut self) -> &Randomizers {
         //this should be used for constant-round reduction to minimal case
         self.randoms.generate_t(2 * self.x.len() - 1);
         //as specified in paper we must set element at position m-1 to the current t
         //in our case m is the total number of vectors we commit to
         self.randoms.update_t(self.x.len() - 1, self.t);
+        &self.randoms
+    }
+
+    //function that generates ad, bd, c1, c0 in the minimal case
+    pub fn commit_to_randoms(&self, ck: &Generators) -> (G, G, G, G) {
+        let ad = self.randoms.dx.commit(ck, self.randoms.rd);
+        let bd = self.randoms.dy.commit(ck, self.randoms.sd);
+
+        let xdy = self.x[0].dot_product(&self.randoms.dy);
+        let dxy = self.randoms.dx.dot_product(&self.y[0]);
+        let dxdy = self.randoms.dx.dot_product(&self.randoms.dy);
+
+        let c1 = commit_to_scalar(xdy + dxy, ck, self.randoms.tl.at(1), self.x[0].len());
+        let c0 = commit_to_scalar(dxdy, ck, self.randoms.tl.at(0), self.x[0].len());
+
+        (ad, bd, c1, c0)
     }
 
     pub fn minimal_answer(&self) -> Answer {
@@ -158,7 +181,7 @@ impl Prover {
             }
         };
         //generate all openening that use increasing order of vandermonde row of challange
-        let a = long_commit.a.vec_pow(&e);
+        let a = Generators::vec_pow(&long_commit.a, &e);
 
         let x: RowVector = self
             .x
@@ -175,11 +198,11 @@ impl Prover {
         let r = self.r.dot_product(&e);
 
         //now we compute openings that use vandermonde row reversed
-        let mut e = e.get_vec();
+        let mut e = e.get_vec().clone();
         e.reverse();
         let e = RowVector::new_from_vec(e);
 
-        let b = long_commit.b.vec_pow(&e);
+        let b = Generators::vec_pow(&long_commit.b, &e);
 
         let y: RowVector = self
             .y
@@ -197,7 +220,7 @@ impl Prover {
 
         //finally generate openenings that use a l-size=2*m-1 vandermonde row of the challange
         let e = RowVector::vandermonde(self.e, 2 * m - 1);
-        let c = long_commit.cl.vec_pow(&e);
+        let c = Generators::vec_pow(&long_commit.cl, &e);
         let t = self.randoms.tl.dot_product(&e);
 
         let mut zl: Vec<Fq> = vec![];
@@ -236,7 +259,7 @@ pub fn minimal_commit(
     Commitment::Short(ShortCommitment::compute(x, y, z, ck, r, s, t))
 }
 
-//function that generates an Answer to the Verifier challanger in the minimal case argument
+//function that generates an Answer to the Verifier challange in the minimal case argument
 pub fn minimal_answer(
     e: Fq,
     x: &RowVector,

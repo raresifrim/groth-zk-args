@@ -3,34 +3,41 @@ use ark_ff::{
     fields::{Fp64, MontBackend, MontConfig},
     Field,
 };
-
+//message space
 #[derive(MontConfig, Clone, Copy)]
-#[modulus = "9999991"] //must be a prime number
+#[modulus = "52639"] //16-bits Field
 #[generator = "2"] //we will use this as our generator
 pub struct FqConfig;
 pub type Fq = Fp64<MontBackend<FqConfig, 1>>;
 
+//commitment space - should be at least 4 times bigger than message space
+#[derive(MontConfig, Clone, Copy)]
+#[modulus = "18446744069414584321"] //Goldilocks Field (64 bits)
+#[generator = "2"] //we will use this as our generator
+pub struct GConfig;
+pub type G = Fp64<MontBackend<GConfig, 1>>;
+
 pub struct Generators {
-    pub g: Fq,
-    pub h: Fq,
+    pub g: G,
+    pub h: G,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct RowVector {
     v: Vec<Fq>,
 }
 
 pub struct LongCommitment {
-    pub a: RowVector,
-    pub b: RowVector,
-    pub cl: RowVector,
-    pub c: Fq,
+    pub a: Vec<G>,
+    pub b: Vec<G>,
+    pub cl: Vec<G>,
+    pub c: G,
 }
 
 pub struct ShortCommitment {
-    pub a: Fq,
-    pub b: Fq,
-    pub c: Fq,
+    pub a: G,
+    pub b: G,
+    pub c: G,
 }
 
 pub enum Commitment {
@@ -38,15 +45,17 @@ pub enum Commitment {
     Long(LongCommitment),
 }
 
+//the answer must not be part of the field otherwise the commitment will not hold
+//when commiting the final commitment will be part of the G group
 pub struct Answer {
-    pub fx: RowVector,
-    pub fy: RowVector,
-    pub rx: Fq,
-    pub sy: Fq,
-    pub tz: Fq,
+    pub fx: Vec<u64>,
+    pub fy: Vec<u64>,
+    pub rx: u64,
+    pub sy: u64,
+    pub tz: u64,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Randomizers {
     pub dx: RowVector,
     pub dy: RowVector,
@@ -60,12 +69,12 @@ impl Generators {
         //we create our generators based on the size of our input
         //as order of G is prime, any number inside G except 1 will generate the entire group
         //make sure that the size of our input is much smaller than the order of our generators
-        assert!(n < FqConfig::MODULUS.0[0] as usize / 10);
-        let mut g = Fq::from(rand::random::<u64>());
+        assert!(n < GConfig::MODULUS.0[0] as usize / 100);
+        let mut g = G::from(rand::random::<u64>());
         loop {
             //quickly check that we didn't get the identity element
-            if g == Fq::from(1) {
-                g = Fq::from(rand::random::<u64>());
+            if g == G::from(1) {
+                g = G::from(rand::random::<u64>());
             } else {
                 break;
             }
@@ -73,20 +82,44 @@ impl Generators {
 
         let mut temp_v = vec![];
         for i in 1..=n {
-            temp_v.push(pow(g, i as u64));
+            temp_v.push(Self::pow(g, i as u64));
         }
 
         //generate h as g^r and discard r
         //h and all generators generated from g should be independent(different)
-        let mut h = pow(g, rand::random::<u64>());
+        let mut h = Self::pow(g, rand::random::<u64>());
         loop {
-            if h == Fq::from(1) || temp_v.contains(&h) {
-                h = pow(g, rand::random::<u64>());
+            if h == G::from(1) || temp_v.contains(&h) {
+                h = Self::pow(g, rand::random::<u64>());
             } else {
                 break;
             }
         }
         Self { g, h }
+    }
+
+    //the naive multiply-and-square approach
+    pub fn pow(base: G, exp: u64) -> G {
+        let mut res = G::from(1);
+        //make sure exp is part of field
+        let mut base = base;
+        let mut exp = exp;
+        while exp > 0 {
+            if exp % 2 == 1 {
+                res *= base;
+            }
+            exp >>= 1;
+            base.square_in_place();
+        }
+        res
+    }
+
+    //function that is used to compute a', b', c' as shown in Section 4.2 from the groth09 paper
+    pub fn vec_pow(v: &Vec<G>, e: &RowVector) -> G {
+        v.iter()
+            .zip(e.v.iter())
+            .map(|(x, y)| Self::pow(*x, ((y.0).0)[0]))
+            .product()
     }
 }
 
@@ -107,7 +140,7 @@ impl RowVector {
     pub fn vandermonde(r: Fq, n: usize) -> Self {
         let mut v: Vec<Fq> = vec![];
         for i in 0..n {
-            let x = Fq::from(pow(r, i as u64));
+            let x = pow(r, i as u64);
             v.push(x);
         }
         Self { v }
@@ -118,14 +151,15 @@ impl RowVector {
         Self { v }
     }
 
-    pub fn commit(&self, ck: &Generators, r: Fq) -> Fq {
+    pub fn commit(&self, ck: &Generators, r: Fq) -> G {
         //for now only working with 64 bits numbers
         //as I am still learning rust and the ark_ff library
         //anyway, this computes the perdersen commitment of a given RowVector
         //check https://iacr.org/archive/crypto2009/56770190/56770190.pdf
-        let mut c = Fq::from(pow(ck.h, ((r.0).0)[0]));
+        let mut c = Generators::pow(ck.h, ((r.0).0)[0]);
         for (i, &x) in self.v.iter().enumerate() {
-            c *= Fq::from(pow(ck.g, (i + 1) as u64 * ((x.0).0)[0]));
+            let gi = Generators::pow(ck.g, i as u64 + 1);
+            c *= Generators::pow(gi, ((x.0).0)[0]);
         }
         c
     }
@@ -149,15 +183,6 @@ impl RowVector {
         RowVector { v }
     }
 
-    //function that is used to compute a', b', c' as shown in Section 4.2 from the groth09 paper
-    pub fn vec_pow(&self, e: &RowVector) -> Fq {
-        self.v
-            .iter()
-            .zip(e.v.iter())
-            .map(|(x, y)| pow(*x, ((y.0).0)[0]))
-            .product()
-    }
-
     pub fn modify_at(&mut self, i: usize, v: Fq) {
         self.v[i] = v;
     }
@@ -166,13 +191,51 @@ impl RowVector {
         self.v[i]
     }
 
-    pub fn get_vec(&self) -> Vec<Fq> {
-        self.v.clone()
+    pub fn get_vec(&self) -> &Vec<Fq> {
+        &self.v
+    }
+
+    pub fn get_raw_vec(&self) -> Vec<u64> {
+        self.get_vec()
+            .iter()
+            .map(|x| (x.0).0[0])
+            .collect::<Vec<u64>>()
+    }
+
+    pub fn raw_dot_product(&self, b: &RowVector) -> u64 {
+        self.get_raw_vec()
+            .iter()
+            .zip(b.get_raw_vec().iter())
+            .map(|(x, y)| x * y)
+            .sum()
+    }
+
+    pub fn raw_hadamard(&self, b: &RowVector) -> Vec<u64> {
+        self.get_raw_vec()
+            .iter()
+            .zip(b.get_raw_vec().iter())
+            .map(|(x, y)| x * y)
+            .collect::<Vec<u64>>()
+    }
+
+    pub fn raw_scalar_product(&self, a: Fq) -> Vec<u64> {
+        self.get_raw_vec()
+            .iter()
+            .map(|&x| x * (a.0).0[0])
+            .collect::<Vec<u64>>()
+    }
+
+    pub fn raw_sum(&self, b: &RowVector) -> Vec<u64> {
+        self.get_raw_vec()
+            .iter()
+            .zip(b.get_raw_vec().iter())
+            .map(|(x, y)| x + y)
+            .collect::<Vec<u64>>()
     }
 }
 
 impl ShortCommitment {
-    pub fn new(a: Fq, b: Fq, c: Fq) -> Self {
+    pub fn new(a: G, b: G, c: G) -> Self {
         Self { a, b, c }
     }
 
@@ -203,19 +266,17 @@ impl LongCommitment {
         t: Fq,
         tl: &RowVector,
     ) -> Self {
-        let a = RowVector::new_from_vec(
-            x.iter()
-                .zip(r.get_vec().iter())
-                .map(|(x, r)| x.commit(ck, *r))
-                .collect(),
-        );
+        let a: Vec<G> = x
+            .iter()
+            .zip(r.get_vec().iter())
+            .map(|(x, r)| x.commit(ck, *r))
+            .collect();
 
-        let b = RowVector::new_from_vec(
-            y.iter()
-                .zip(s.get_vec().iter())
-                .map(|(y, s)| y.commit(ck, *s))
-                .collect(),
-        );
+        let b: Vec<G> = y
+            .iter()
+            .zip(s.get_vec().iter())
+            .map(|(y, s)| y.commit(ck, *s))
+            .collect();
 
         let c = commit_to_scalar(z, ck, t, x[0].len());
 
@@ -229,12 +290,11 @@ impl LongCommitment {
             zl.push(z);
         }
 
-        let cl = RowVector::new_from_vec(
-            zl.iter()
-                .zip(tl.get_vec().iter())
-                .map(|(z, t)| commit_to_scalar(*z, ck, *t, x[0].len()))
-                .collect(),
-        );
+        let cl: Vec<G> = zl
+            .iter()
+            .zip(tl.get_vec().iter())
+            .map(|(z, t)| commit_to_scalar(*z, ck, *t, x[0].len()))
+            .collect();
 
         Self { a, b, c, cl }
     }
@@ -250,11 +310,26 @@ impl Answer {
         t: Fq,
         randoms: &Randomizers,
     ) -> Self {
-        let fx = x.scalar_product(e).sum(&randoms.dx);
-        let fy = y.scalar_product(e).sum(&randoms.dy);
-        let rx = e * r + randoms.rd;
-        let sy = e * s + randoms.sd;
-        let tz = e * e * t + e * randoms.tl.at(1) + randoms.tl.at(0);
+        let e2 = ((e * e).0).0[0];
+        let e = (e.0).0[0];
+        let r = (r.0).0[0];
+        let s = (s.0).0[0];
+        let t = (t.0).0[0];
+        let fx: Vec<u64> = x
+            .get_raw_vec()
+            .iter()
+            .zip(randoms.dx.get_raw_vec().iter())
+            .map(|(x, dx)| x * e + dx)
+            .collect();
+        let fy: Vec<u64> = y
+            .get_raw_vec()
+            .iter()
+            .zip(randoms.dy.get_raw_vec().iter())
+            .map(|(y, dy)| y * e + dy)
+            .collect();
+        let rx = e * r + (randoms.rd.0).0[0];
+        let sy = e * s + (randoms.sd.0).0[0];
+        let tz = e2 * t + e * (randoms.tl.at(1).0).0[0] + (randoms.tl.at(0).0).0[0];
         Self { fx, fy, rx, sy, tz }
     }
 }
@@ -281,22 +356,28 @@ impl Randomizers {
     }
 }
 
-pub fn commit_to_scalar(z: Fq, ck: &Generators, r: Fq, n: usize) -> Fq {
-    let mut c = Fq::from(pow(ck.h, ((r.0).0)[0]));
+pub fn commit_to_scalar(z: Fq, ck: &Generators, r: Fq, n: usize) -> G {
+    let mut c = Generators::pow(ck.h, ((r.0).0)[0]);
     for i in 1..=n {
-        c *= Fq::from(pow(ck.g, i as u64 * ((z.0).0)[0]));
+        let gi = Generators::pow(ck.g, i as u64);
+        c *= Generators::pow(gi, ((z.0).0)[0]);
     }
     c
 }
 
 //the naive multiply-and-square approach from ark_ff
+//this one is used for thr Fq field
 pub fn pow(base: Fq, exp: u64) -> Fq {
     let mut res = Fq::from(1);
-    for i in BitIteratorBE::without_leading_zeros([exp]) {
-        res.square_in_place();
-        if i {
+    //make sure exp is part of field
+    let mut base = base;
+    let mut exp = exp;
+    while exp > 0 {
+        if exp % 2 == 1 {
             res *= base;
         }
+        exp >>= 1;
+        base.square_in_place();
     }
     res
 }
