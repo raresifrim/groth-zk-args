@@ -9,11 +9,11 @@ pub struct Prover {
     //blinding factors
     r: RowVector,
     s: RowVector,
-    t: Fq,
+    t: ScalarField,
     //sum of dot_product output of inputs
-    pub z: Fq,
+    pub z: ScalarField,
     //challange from Verifier
-    pub e: Fq,
+    pub e: ScalarField,
     //randomizers
     randoms: Randomizers,
 }
@@ -25,7 +25,14 @@ pub struct Prover {
 impl Prover {
     //generate a prover structure for the minimal case with a product between two single vectors
     //this is used when performing constant-round reduction to minimal case
-    pub fn new_minimal(x: RowVector, y: RowVector, r: Fq, s: Fq, t: Fq, z: Fq) -> Self {
+    pub fn new_minimal(
+        x: RowVector,
+        y: RowVector,
+        r: ScalarField,
+        s: ScalarField,
+        t: ScalarField,
+        z: ScalarField,
+    ) -> Self {
         let vec_x = vec![x];
         let vec_y = vec![y];
         let vec_r = RowVector::new_from_vec(vec![r]);
@@ -37,7 +44,7 @@ impl Prover {
             s: vec_s,
             t,
             z,
-            e: Fq::from(0),
+            e: ScalarField::from(0),
             randoms: Randomizers::default(),
         }
     }
@@ -54,11 +61,12 @@ impl Prover {
         let size = if n == 1 { x.len() } else { x.len() / n }; //compute size of each vector
 
         //generate first the random values for commitments and save them
+        let mut rng = ark_std::test_rng();
         let r = RowVector::random(n);
         let s = RowVector::random(n);
-        let t = Fq::from(rand::random::<u64>());
+        let t = ScalarField::rand(&mut rng);
 
-        let mut z = Fq::from(0);
+        let mut z = ScalarField::from(0);
         for i in 0..n {
             let tmpx = RowVector::new_from_array(&x[i * size..(i + 1) * size]);
             xs.push(tmpx);
@@ -75,21 +83,21 @@ impl Prover {
             r,
             s,
             t,
-            e: Fq::from(0),
+            e: ScalarField::from(0),
             randoms: Randomizers::default(),
         }
     }
 
-    pub fn get_rst(&self) -> (&RowVector, &RowVector, Fq) {
+    pub fn get_rst(&self) -> (&RowVector, &RowVector, ScalarField) {
         (&self.r, &self.s, self.t)
     }
 
-    pub fn set_challange(&mut self, e: Fq) {
+    pub fn set_challange(&mut self, e: ScalarField) {
         self.e = e;
     }
 
     //compute z as sum(xi * yi)
-    pub fn vector_product(&mut self) -> Fq {
+    pub fn vector_product(&mut self) -> ScalarField {
         let z = self
             .x
             .iter()
@@ -117,7 +125,7 @@ impl Prover {
     }
 
     //function that generates ad, bd, c1, c0 in the minimal case
-    pub fn commit_to_randoms(&self, ck: &Generators) -> (G, G, G, G) {
+    pub fn commit_to_randoms(&self, ck: &Generators) -> (GAffine, GAffine, GAffine, GAffine) {
         let ad = self.randoms.dx.commit(ck, self.randoms.rd);
         let bd = self.randoms.dy.commit(ck, self.randoms.sd);
 
@@ -180,8 +188,9 @@ impl Prover {
                 std::process::exit(1);
             }
         };
+
         //generate all openening that use increasing order of vandermonde row of challange
-        let a = Generators::vec_pow(&long_commit.a, &e);
+        let a = G::msm(&long_commit.a, &e.get_vec()).unwrap().into_affine();
 
         let x: RowVector = self
             .x
@@ -191,7 +200,7 @@ impl Prover {
             .collect::<Vec<RowVector>>()
             .iter()
             .fold(
-                RowVector::new_from_vec(vec![Fq::from(0u64); self.x[0].len()]),
+                RowVector::new_from_vec(vec![ScalarField::from(0); self.x[0].len()]),
                 |acc, x| acc.sum(x),
             );
 
@@ -202,7 +211,7 @@ impl Prover {
         e.reverse();
         let e = RowVector::new_from_vec(e);
 
-        let b = Generators::vec_pow(&long_commit.b, &e);
+        let b = G::msm(&long_commit.b, &e.get_vec()).unwrap().into_affine();
 
         let y: RowVector = self
             .y
@@ -212,7 +221,7 @@ impl Prover {
             .collect::<Vec<RowVector>>()
             .iter()
             .fold(
-                RowVector::new_from_vec(vec![Fq::from(0u64); self.x[0].len()]),
+                RowVector::new_from_vec(vec![ScalarField::from(0); self.x[0].len()]),
                 |acc, x| acc.sum(x),
             );
 
@@ -220,12 +229,12 @@ impl Prover {
 
         //finally generate openenings that use a l-size=2*m-1 vandermonde row of the challange
         let e = RowVector::vandermonde(self.e, 2 * m - 1);
-        let c = Generators::vec_pow(&long_commit.cl, &e);
+        let c = G::msm(&long_commit.cl, &e.get_vec()).unwrap().into_affine();
         let t = self.randoms.tl.dot_product(&e);
 
-        let mut zl: Vec<Fq> = vec![];
+        let mut zl: Vec<ScalarField> = vec![];
         for l in 0..2 * m - 1 {
-            let mut z = Fq::from(0);
+            let mut z = ScalarField::from(0);
             for i in 0..=l {
                 z += self.x[l - i].dot_product(&self.y[m - 1 - i])
             }
@@ -250,23 +259,23 @@ impl Prover {
 pub fn minimal_commit(
     x: &RowVector,
     y: &RowVector,
-    z: Fq,
+    z: ScalarField,
     ck: &Generators,
-    r: Fq,
-    s: Fq,
-    t: Fq,
+    r: ScalarField,
+    s: ScalarField,
+    t: ScalarField,
 ) -> Commitment {
     Commitment::Short(ShortCommitment::compute(x, y, z, ck, r, s, t))
 }
 
 //function that generates an Answer to the Verifier challange in the minimal case argument
 pub fn minimal_answer(
-    e: Fq,
+    e: ScalarField,
     x: &RowVector,
     y: &RowVector,
-    r: Fq,
-    s: Fq,
-    t: Fq,
+    r: ScalarField,
+    s: ScalarField,
+    t: ScalarField,
     randoms: &Randomizers,
 ) -> Answer {
     Answer::new(e, x, y, r, s, t, randoms)

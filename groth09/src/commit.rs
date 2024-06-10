@@ -1,43 +1,29 @@
-use ark_ff::BitIteratorBE;
-use ark_ff::{
-    fields::{Fp64, MontBackend, MontConfig},
-    Field,
-};
-//message space
-#[derive(MontConfig, Clone, Copy)]
-#[modulus = "52639"] //16-bits Field
-#[generator = "2"] //we will use this as our generator
-pub struct FqConfig;
-pub type Fq = Fp64<MontBackend<FqConfig, 1>>;
-
-//commitment space - should be at least 4 times bigger than message space
-#[derive(MontConfig, Clone, Copy)]
-#[modulus = "18446744069414584321"] //Goldilocks Field (64 bits)
-#[generator = "2"] //we will use this as our generator
-pub struct GConfig;
-pub type G = Fp64<MontBackend<GConfig, 1>>;
+pub use ark_ec::{AffineRepr, CurveGroup, Group, VariableBaseMSM};
+pub use ark_ff::{fields::MontConfig, BitIteratorBE, Field, One};
+pub use ark_std::UniformRand;
+pub use ark_test_curves::bls12_381::{Fr as ScalarField, G1Affine as GAffine, G1Projective as G};
 
 pub struct Generators {
-    pub g: G,
-    pub h: G,
+    pub g: GAffine,
+    pub h: GAffine,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct RowVector {
-    v: Vec<Fq>,
+    v: Vec<ScalarField>,
 }
 
 pub struct LongCommitment {
-    pub a: Vec<G>,
-    pub b: Vec<G>,
-    pub cl: Vec<G>,
-    pub c: G,
+    pub a: Vec<GAffine>,
+    pub b: Vec<GAffine>,
+    pub cl: Vec<GAffine>,
+    pub c: GAffine,
 }
 
 pub struct ShortCommitment {
-    pub a: G,
-    pub b: G,
-    pub c: G,
+    pub a: GAffine,
+    pub b: GAffine,
+    pub c: GAffine,
 }
 
 pub enum Commitment {
@@ -48,88 +34,51 @@ pub enum Commitment {
 //the answer must not be part of the field otherwise the commitment will not hold
 //when commiting the final commitment will be part of the G group
 pub struct Answer {
-    pub fx: Vec<u64>,
-    pub fy: Vec<u64>,
-    pub rx: u64,
-    pub sy: u64,
-    pub tz: u64,
+    pub fx: RowVector,
+    pub fy: RowVector,
+    pub rx: ScalarField,
+    pub sy: ScalarField,
+    pub tz: ScalarField,
 }
 
 #[derive(Default, Clone)]
 pub struct Randomizers {
     pub dx: RowVector,
     pub dy: RowVector,
-    pub rd: Fq,
-    pub sd: Fq,
+    pub rd: ScalarField,
+    pub sd: ScalarField,
     pub tl: RowVector,
 }
 
 impl Generators {
     pub fn new(n: usize) -> Self {
-        //we create our generators based on the size of our input
-        //as order of G is prime, any number inside G except 1 will generate the entire group
-        //make sure that the size of our input is much smaller than the order of our generators
-        assert!(n < GConfig::MODULUS.0[0] as usize / 100);
-        let mut g = G::from(rand::random::<u64>());
+        let mut rng = ark_std::test_rng();
+        let g = GAffine::generator();
+        let h = ScalarField::rand(&mut rng);
+        let mut h = g * h;
         loop {
-            //quickly check that we didn't get the identity element
-            if g == G::from(1) {
-                g = G::from(rand::random::<u64>());
-            } else {
+            let mut temp_vec: Vec<G> = vec![];
+            for i in 1..=n {
+                temp_vec.push(g * ScalarField::from(i as u64));
+            }
+            if !temp_vec.contains(&h) {
                 break;
+            } else {
+                h = g * ScalarField::rand(&mut rng);
             }
         }
-
-        let mut temp_v = vec![];
-        for i in 1..=n {
-            temp_v.push(Self::pow(g, i as u64));
-        }
-
-        //generate h as g^r and discard r
-        //h and all generators generated from g should be independent(different)
-        let mut h = Self::pow(g, rand::random::<u64>());
-        loop {
-            if h == G::from(1) || temp_v.contains(&h) {
-                h = Self::pow(g, rand::random::<u64>());
-            } else {
-                break;
-            }
-        }
+        let h = h.into_affine();
         Self { g, h }
-    }
-
-    //the naive multiply-and-square approach
-    pub fn pow(base: G, exp: u64) -> G {
-        let mut res = G::from(1);
-        //make sure exp is part of field
-        let mut base = base;
-        let mut exp = exp;
-        while exp > 0 {
-            if exp % 2 == 1 {
-                res *= base;
-            }
-            exp >>= 1;
-            base.square_in_place();
-        }
-        res
-    }
-
-    //function that is used to compute a', b', c' as shown in Section 4.2 from the groth09 paper
-    pub fn vec_pow(v: &Vec<G>, e: &RowVector) -> G {
-        v.iter()
-            .zip(e.v.iter())
-            .map(|(x, y)| Self::pow(*x, ((y.0).0)[0]))
-            .product()
     }
 }
 
 impl RowVector {
     pub fn new_from_array(v: &[u64]) -> Self {
-        let gv: Vec<Fq> = v.iter().map(|&x| Fq::from(x)).collect();
+        let gv: Vec<ScalarField> = v.iter().map(|&x| ScalarField::from(x)).collect();
         Self { v: gv }
     }
 
-    pub fn new_from_vec(v: Vec<Fq>) -> Self {
+    pub fn new_from_vec(v: Vec<ScalarField>) -> Self {
         Self { v }
     }
 
@@ -137,8 +86,8 @@ impl RowVector {
         self.v.len()
     }
     //generate a row from the Vandermonde matrix given a random challenge
-    pub fn vandermonde(r: Fq, n: usize) -> Self {
-        let mut v: Vec<Fq> = vec![];
+    pub fn vandermonde(r: ScalarField, n: usize) -> Self {
+        let mut v: Vec<ScalarField> = vec![];
         for i in 0..n {
             let x = pow(r, i as u64);
             v.push(x);
@@ -147,106 +96,69 @@ impl RowVector {
     }
 
     pub fn random(n: usize) -> Self {
-        let v = (0..n).map(|_| Fq::from(rand::random::<u64>())).collect();
+        let mut rng = ark_std::test_rng();
+        let v = (0..n).map(|_| ScalarField::rand(&mut rng)).collect();
         Self { v }
     }
 
-    pub fn commit(&self, ck: &Generators, r: Fq) -> G {
-        //for now only working with 64 bits numbers
-        //as I am still learning rust and the ark_ff library
-        //anyway, this computes the perdersen commitment of a given RowVector
+    pub fn commit(&self, ck: &Generators, r: ScalarField) -> GAffine {
+        //this computes the perdersen commitment of a given RowVector
         //check https://iacr.org/archive/crypto2009/56770190/56770190.pdf
-        let mut c = Generators::pow(ck.h, ((r.0).0)[0]);
-        for (i, &x) in self.v.iter().enumerate() {
-            let gi = Generators::pow(ck.g, i as u64 + 1);
-            c *= Generators::pow(gi, ((x.0).0)[0]);
+        //here we use to Elliptic Curve groups for commitment space
+        let mut c = ck.h * r;
+        let mut bases = vec![];
+        for i in 1..=self.v.len() {
+            bases.push((ck.g * ScalarField::from(i as u64)).into_affine());
         }
-        c
+        c += G::msm(&bases, &self.v).unwrap();
+        c.into_affine()
     }
 
-    pub fn dot_product(&self, b: &RowVector) -> Fq {
+    pub fn dot_product(&self, b: &RowVector) -> ScalarField {
         self.v.iter().zip(b.v.iter()).map(|(x, y)| x * y).sum()
     }
 
     pub fn hadamard(&self, b: &RowVector) -> RowVector {
-        let v: Vec<Fq> = self.v.iter().zip(b.v.iter()).map(|(x, y)| x * y).collect();
+        let v: Vec<ScalarField> = self.v.iter().zip(b.v.iter()).map(|(x, y)| x * y).collect();
         RowVector { v }
     }
 
-    pub fn scalar_product(&self, a: Fq) -> RowVector {
-        let v: Vec<Fq> = self.v.iter().map(|&x| x * a).collect();
+    pub fn scalar_product(&self, a: ScalarField) -> RowVector {
+        let v: Vec<ScalarField> = self.v.iter().map(|&x| x * a).collect();
         RowVector { v }
     }
 
     pub fn sum(&self, b: &RowVector) -> RowVector {
-        let v: Vec<Fq> = self.v.iter().zip(b.v.iter()).map(|(x, y)| x + y).collect();
+        let v: Vec<ScalarField> = self.v.iter().zip(b.v.iter()).map(|(x, y)| x + y).collect();
         RowVector { v }
     }
 
-    pub fn modify_at(&mut self, i: usize, v: Fq) {
+    pub fn modify_at(&mut self, i: usize, v: ScalarField) {
         self.v[i] = v;
     }
 
-    pub fn at(&self, i: usize) -> Fq {
+    pub fn at(&self, i: usize) -> ScalarField {
         self.v[i]
     }
 
-    pub fn get_vec(&self) -> &Vec<Fq> {
+    pub fn get_vec(&self) -> &Vec<ScalarField> {
         &self.v
-    }
-
-    pub fn get_raw_vec(&self) -> Vec<u64> {
-        self.get_vec()
-            .iter()
-            .map(|x| (x.0).0[0])
-            .collect::<Vec<u64>>()
-    }
-
-    pub fn raw_dot_product(&self, b: &RowVector) -> u64 {
-        self.get_raw_vec()
-            .iter()
-            .zip(b.get_raw_vec().iter())
-            .map(|(x, y)| x * y)
-            .sum()
-    }
-
-    pub fn raw_hadamard(&self, b: &RowVector) -> Vec<u64> {
-        self.get_raw_vec()
-            .iter()
-            .zip(b.get_raw_vec().iter())
-            .map(|(x, y)| x * y)
-            .collect::<Vec<u64>>()
-    }
-
-    pub fn raw_scalar_product(&self, a: Fq) -> Vec<u64> {
-        self.get_raw_vec()
-            .iter()
-            .map(|&x| x * (a.0).0[0])
-            .collect::<Vec<u64>>()
-    }
-
-    pub fn raw_sum(&self, b: &RowVector) -> Vec<u64> {
-        self.get_raw_vec()
-            .iter()
-            .zip(b.get_raw_vec().iter())
-            .map(|(x, y)| x + y)
-            .collect::<Vec<u64>>()
     }
 }
 
 impl ShortCommitment {
-    pub fn new(a: G, b: G, c: G) -> Self {
+    pub fn new(a: GAffine, b: GAffine, c: GAffine) -> Self {
         Self { a, b, c }
     }
 
     pub fn compute(
         x: &RowVector,
         y: &RowVector,
-        z: Fq,
+        z: ScalarField,
         ck: &Generators,
-        r: Fq,
-        s: Fq,
-        t: Fq,
+        r: ScalarField,
+        s: ScalarField,
+        t: ScalarField,
     ) -> Self {
         let a = x.commit(ck, r);
         let b = y.commit(ck, s);
@@ -259,20 +171,20 @@ impl LongCommitment {
     pub fn new(
         x: &[RowVector],
         y: &[RowVector],
-        z: Fq,
+        z: ScalarField,
         ck: &Generators,
         r: &RowVector,
         s: &RowVector,
-        t: Fq,
+        t: ScalarField,
         tl: &RowVector,
     ) -> Self {
-        let a: Vec<G> = x
+        let a: Vec<GAffine> = x
             .iter()
             .zip(r.get_vec().iter())
             .map(|(x, r)| x.commit(ck, *r))
             .collect();
 
-        let b: Vec<G> = y
+        let b: Vec<GAffine> = y
             .iter()
             .zip(s.get_vec().iter())
             .map(|(y, s)| y.commit(ck, *s))
@@ -281,16 +193,16 @@ impl LongCommitment {
         let c = commit_to_scalar(z, ck, t, x[0].len());
 
         let m = a.len();
-        let mut zl: Vec<Fq> = vec![];
+        let mut zl: Vec<ScalarField> = vec![];
         for l in 0..2 * m - 1 {
-            let mut z = Fq::from(0);
+            let mut z = ScalarField::from(0);
             for i in 0..=l {
                 z += x[l - i].dot_product(&y[m - 1 - i])
             }
             zl.push(z);
         }
 
-        let cl: Vec<G> = zl
+        let cl: Vec<GAffine> = zl
             .iter()
             .zip(tl.get_vec().iter())
             .map(|(z, t)| commit_to_scalar(*z, ck, *t, x[0].len()))
@@ -302,34 +214,19 @@ impl LongCommitment {
 
 impl Answer {
     pub fn new(
-        e: Fq,
+        e: ScalarField,
         x: &RowVector,
         y: &RowVector,
-        r: Fq,
-        s: Fq,
-        t: Fq,
+        r: ScalarField,
+        s: ScalarField,
+        t: ScalarField,
         randoms: &Randomizers,
     ) -> Self {
-        let e2 = ((e * e).0).0[0];
-        let e = (e.0).0[0];
-        let r = (r.0).0[0];
-        let s = (s.0).0[0];
-        let t = (t.0).0[0];
-        let fx: Vec<u64> = x
-            .get_raw_vec()
-            .iter()
-            .zip(randoms.dx.get_raw_vec().iter())
-            .map(|(x, dx)| x * e + dx)
-            .collect();
-        let fy: Vec<u64> = y
-            .get_raw_vec()
-            .iter()
-            .zip(randoms.dy.get_raw_vec().iter())
-            .map(|(y, dy)| y * e + dy)
-            .collect();
-        let rx = e * r + (randoms.rd.0).0[0];
-        let sy = e * s + (randoms.sd.0).0[0];
-        let tz = e2 * t + e * (randoms.tl.at(1).0).0[0] + (randoms.tl.at(0).0).0[0];
+        let fx = x.scalar_product(e).sum(&randoms.dx);
+        let fy = y.scalar_product(e).sum(&randoms.dy);
+        let rx = e * r + randoms.rd;
+        let sy = e * s + randoms.sd;
+        let tz = e * e * t + e * randoms.tl.at(1) + randoms.tl.at(0);
         Self { fx, fy, rx, sy, tz }
     }
 }
@@ -337,11 +234,12 @@ impl Answer {
 impl Randomizers {
     //generates andomizers for the minimal case argument
     pub fn new(n: usize, l: usize) -> Self {
+        let mut rng = ark_std::test_rng();
         let dx = RowVector::random(n);
         let dy = RowVector::random(n);
         let tl = RowVector::random(l);
-        let rd = Fq::from(rand::random::<u64>());
-        let sd = Fq::from(rand::random::<u64>());
+        let rd = ScalarField::rand(&mut rng);
+        let sd = ScalarField::rand(&mut rng);
         Self { dx, dy, rd, sd, tl }
     }
 
@@ -351,33 +249,34 @@ impl Randomizers {
     }
 
     //and afterwards updated at position m-1
-    pub fn update_t(&mut self, i: usize, v: Fq) {
+    pub fn update_t(&mut self, i: usize, v: ScalarField) {
         self.tl.modify_at(i, v);
     }
 }
 
-pub fn commit_to_scalar(z: Fq, ck: &Generators, r: Fq, n: usize) -> G {
-    let mut c = Generators::pow(ck.h, ((r.0).0)[0]);
+pub fn commit_to_scalar(z: ScalarField, ck: &Generators, r: ScalarField, n: usize) -> GAffine {
+    let mut c = ck.h * r;
+    let mut bases = vec![];
+    let mut scalars = vec![];
     for i in 1..=n {
-        let gi = Generators::pow(ck.g, i as u64);
-        c *= Generators::pow(gi, ((z.0).0)[0]);
+        bases.push((ck.g * ScalarField::from(i as u64)).into_affine());
+        scalars.push(z);
     }
-    c
+    c += G::msm(&bases, &scalars).unwrap();
+    c.into_affine()
 }
 
-//the naive multiply-and-square approach from ark_ff
-//this one is used for thr Fq field
-pub fn pow(base: Fq, exp: u64) -> Fq {
-    let mut res = Fq::from(1);
-    //make sure exp is part of field
-    let mut base = base;
-    let mut exp = exp;
-    while exp > 0 {
-        if exp % 2 == 1 {
+//the exp should be bounded by the number of elements in our vectors
+//we should not expect vectors that would require more a length greater than 64bits
+fn pow(base: ScalarField, exp: u64) -> ScalarField {
+    let mut res = ScalarField::one();
+
+    for i in BitIteratorBE::without_leading_zeros([exp]) {
+        res.square_in_place();
+
+        if i {
             res *= base;
         }
-        exp >>= 1;
-        base.square_in_place();
     }
     res
 }
