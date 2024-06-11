@@ -1,5 +1,6 @@
 pub use ark_ec::{AffineRepr, CurveGroup, Group, VariableBaseMSM};
 pub use ark_ff::{fields::MontConfig, BitIteratorBE, Field, One};
+use ark_std::iterable::Iterable;
 pub use ark_std::UniformRand;
 pub use ark_test_curves::bls12_381::{Fr as ScalarField, G1Affine as GAffine, G1Projective as G};
 
@@ -192,22 +193,37 @@ impl LongCommitment {
 
         let c = commit_to_scalar(z, ck, t, x[0].len());
 
-        let m = a.len();
+        let m = x.len();
         let mut zl: Vec<ScalarField> = vec![];
         for l in 0..2 * m - 1 {
-            let mut z = ScalarField::from(0);
-            for i in 0..=l {
-                z += x[l - i].dot_product(&y[m - 1 - i])
+            if l < m {
+                let range_x = 0..=l;
+                let range_y = (m - 1 - l)..=(m - 1);
+                zl.push(
+                    range_x
+                        .zip(range_y)
+                        .map(|(i, j)| x[i].dot_product(&y[j]))
+                        .sum(),
+                );
+            } else {
+                let range_x = (l - (m - 1))..m;
+                let range_y = 0..range_x.len();
+                zl.push(
+                    range_x
+                        .zip(range_y)
+                        .map(|(i, j)| x[i].dot_product(&y[j]))
+                        .sum(),
+                );
             }
-            zl.push(z);
         }
+
+        assert_eq!(zl[m - 1], z);
 
         let cl: Vec<GAffine> = zl
             .iter()
             .zip(tl.get_vec().iter())
             .map(|(z, t)| commit_to_scalar(*z, ck, *t, x[0].len()))
             .collect();
-
         Self { a, b, c, cl }
     }
 }

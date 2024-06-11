@@ -190,7 +190,7 @@ impl Prover {
         };
 
         //generate all openening that use increasing order of vandermonde row of challange
-        let a = G::msm(&long_commit.a, &e.get_vec()).unwrap().into_affine();
+        let a = G::msm(&long_commit.a, e.get_vec()).unwrap().into_affine();
 
         let x: RowVector = self
             .x
@@ -211,7 +211,7 @@ impl Prover {
         e.reverse();
         let e = RowVector::new_from_vec(e);
 
-        let b = G::msm(&long_commit.b, &e.get_vec()).unwrap().into_affine();
+        let b = G::msm(&long_commit.b, e.get_vec()).unwrap().into_affine();
 
         let y: RowVector = self
             .y
@@ -229,16 +229,30 @@ impl Prover {
 
         //finally generate openenings that use a l-size=2*m-1 vandermonde row of the challange
         let e = RowVector::vandermonde(self.e, 2 * m - 1);
-        let c = G::msm(&long_commit.cl, &e.get_vec()).unwrap().into_affine();
+        let c = G::msm(&long_commit.cl, e.get_vec()).unwrap().into_affine();
         let t = self.randoms.tl.dot_product(&e);
 
         let mut zl: Vec<ScalarField> = vec![];
         for l in 0..2 * m - 1 {
-            let mut z = ScalarField::from(0);
-            for i in 0..=l {
-                z += self.x[l - i].dot_product(&self.y[m - 1 - i])
+            if l < m {
+                let range_x = 0..=l;
+                let range_y = (m - 1 - l)..=(m - 1);
+                zl.push(
+                    range_x
+                        .zip(range_y)
+                        .map(|(i, j)| self.x[i].dot_product(&self.y[j]))
+                        .sum(),
+                );
+            } else {
+                let range_x = (l - (m - 1))..m;
+                let range_y = 0..range_x.len();
+                zl.push(
+                    range_x
+                        .zip(range_y)
+                        .map(|(i, j)| self.x[i].dot_product(&self.y[j]))
+                        .sum(),
+                );
             }
-            zl.push(z);
         }
 
         let z = zl.iter().zip(e.get_vec().iter()).map(|(z, e)| z * e).sum();
