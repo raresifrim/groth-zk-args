@@ -49,10 +49,61 @@ impl Prover {
         }
     }
 
+    //generates a new prover in the recursive context with the input vectors halved
+    pub fn new_recursive(&self) -> Prover {
+        //case m>1
+        if self.x.len() > 1 {
+            let m_prime = self.x.len() / 2;
+            let mut x = vec![];
+            let mut y = vec![];
+            let mut r = vec![];
+            let mut s = vec![];
+
+            for i in 1..=m_prime {
+                x.push(self.x[2 * i - 2].sum(&self.x[2 * i - 1].scalar_product(self.e)));
+                y.push(
+                    self.y[2 * i - 2]
+                        .scalar_product(self.e)
+                        .sum(&self.y[2 * i - 1]),
+                );
+                r.push(self.r.at(2 * i - 2) + self.r.at(2 * i - 1) * self.e);
+                s.push(self.e * self.s.at(2 * i - 2) + self.s.at(2 * i - 1));
+            }
+            let r = RowVector::new_from_vec(r);
+            let s = RowVector::new_from_vec(s);
+            let t =
+                self.e * self.e * self.randoms.tl.at(0) + self.e * self.t + self.randoms.tl.at(1);
+            let z = x.iter().zip(y.iter()).map(|(x, y)| x.dot_product(y)).sum();
+
+            Prover {
+                x,
+                y,
+                r,
+                s,
+                t,
+                z,
+                e: ScalarField::from(0),
+                randoms: Randomizers::default(),
+            }
+        } else {
+            //otherwise we are already at last step so just return prover and run minimal case steps
+            Self {
+                x: self.x.clone(),
+                y: self.y.clone(),
+                r: self.r.clone(),
+                s: self.s.clone(),
+                t: self.t,
+                z: self.z,
+                e: ScalarField::from(0),
+                randoms: Randomizers::default(),
+            }
+        }
+    }
+
     //generates a prover structure for a set of (x,y) vectors
     pub fn new(x: &[u64], y: &[u64], n: usize) -> Self {
         assert_eq!(x.len(), y.len());
-        assert!(n < x.len());
+        // assert!(n < x.len());
         assert_eq!(x.len() % n, 0);
 
         let mut xs = vec![];
@@ -124,6 +175,11 @@ impl Prover {
         &self.randoms
     }
 
+    pub fn generate_recursive_randoms(&mut self) -> &RowVector {
+        self.randoms.generate_t(2);
+        &self.randoms.tl
+    }
+
     //function that generates ad, bd, c1, c0 in the minimal case
     pub fn commit_to_randoms(&self, ck: &Generators) -> (GAffine, GAffine, GAffine, GAffine) {
         let ad = self.randoms.dx.commit(ck, self.randoms.rd);
@@ -184,8 +240,10 @@ impl Prover {
         let long_commit = match commit {
             Commitment::Long(x) => x,
             Commitment::Short(_) => {
-                eprintln!("Should not pass a short commitment to this function!");
-                std::process::exit(1);
+                panic!("Should not pass a short type of commitment to this function!");
+            }
+            Commitment::Recursive(_) => {
+                panic!("Should not pass a recursive type commitment to this function!");
             }
         };
 
@@ -262,9 +320,44 @@ impl Prover {
         (minimal_prover, short_commit)
     }
 
-    pub fn recursive_round_answer() {}
+    //this returns a commitment to the current Prover context
+    //and the next prover with the x,y vectors halved
+    //as described in Section 4.3 of https://iacr.org/archive/crypto2009/56770190/56770190.pdf
+    pub fn recursive_round_answer(&self, ck: &Generators) -> (Prover, Commitment) {
+        //even though this is called recursive by the nature of halving the inputs at each call
+        //the actual call should be iterative as there must be interaction between prover and verifier
+        //before jumping into the next call
+        let prover = self.new_recursive();
+        let commitment = RecursiveCommitment::new(
+            &prover.x, &prover.y, prover.z, ck, &prover.r, &prover.s, prover.t,
+        );
+        (prover, Commitment::Recursive(commitment))
+    }
 
-    pub fn recursive_round_commit() {}
+    pub fn recursive_round_commit(&self, ck: &Generators) -> Commitment {
+        if self.x.len() > 1 {
+            Commitment::Long(LongCommitment::new_recursive(
+                &self.x,
+                &self.y,
+                self.z,
+                ck,
+                &self.r,
+                &self.s,
+                self.t,
+                &self.randoms.tl,
+            ))
+        } else {
+            minimal_commit(
+                &self.x[0],
+                &self.y[0],
+                self.z,
+                ck,
+                self.r.at(0),
+                self.s.at(0),
+                self.t,
+            )
+        }
+    }
 }
 
 //minimal case where we commit over a pair of vectors x,y and their vector product

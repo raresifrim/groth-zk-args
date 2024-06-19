@@ -21,6 +21,12 @@ pub struct LongCommitment {
     pub c: GAffine,
 }
 
+pub struct RecursiveCommitment {
+    pub a: Vec<GAffine>,
+    pub b: Vec<GAffine>,
+    pub c: GAffine,
+}
+
 pub struct ShortCommitment {
     pub a: GAffine,
     pub b: GAffine,
@@ -30,6 +36,7 @@ pub struct ShortCommitment {
 pub enum Commitment {
     Short(ShortCommitment),
     Long(LongCommitment),
+    Recursive(RecursiveCommitment),
 }
 
 //the answer must not be part of the field otherwise the commitment will not hold
@@ -57,6 +64,7 @@ impl Generators {
         let g = GAffine::generator();
         let h = ScalarField::rand(&mut rng);
         let mut h = g * h;
+        //make sure h will not be equal to any of the possible Gi
         loop {
             let mut temp_vec: Vec<G> = vec![];
             for i in 1..=n {
@@ -125,7 +133,7 @@ impl RowVector {
     }
 
     pub fn scalar_product(&self, a: ScalarField) -> RowVector {
-        let v: Vec<ScalarField> = self.v.iter().map(|&x| x * a).collect();
+        let v: Vec<ScalarField> = self.v.iter().map(|x| *x * a).collect();
         RowVector { v }
     }
 
@@ -225,6 +233,78 @@ impl LongCommitment {
             .map(|(z, t)| commit_to_scalar(*z, ck, *t, x[0].len()))
             .collect();
         Self { a, b, c, cl }
+    }
+
+    pub fn new_recursive(
+        x: &[RowVector],
+        y: &[RowVector],
+        z: ScalarField,
+        ck: &Generators,
+        r: &RowVector,
+        s: &RowVector,
+        t: ScalarField,
+        tl: &RowVector,
+    ) -> Self {
+        //here we compute both pairs of commitments at once:
+        //first pair is the classic a,b,c commitments to x,y,z
+        //second pair wil be cl and cu which correspond to
+        //the lower and upper corners of the matrix of all the possible products
+        //see Section 4.3 https://iacr.org/archive/crypto2009/56770190/56770190.pdf
+        let a: Vec<GAffine> = x
+            .iter()
+            .zip(r.get_vec().iter())
+            .map(|(x, r)| x.commit(ck, *r))
+            .collect();
+
+        let b: Vec<GAffine> = y
+            .iter()
+            .zip(s.get_vec().iter())
+            .map(|(y, s)| y.commit(ck, *s))
+            .collect();
+
+        let c = commit_to_scalar(z, ck, t, x[0].len());
+
+        //compute c_upper and c_lower as shown in Section 4.3
+        let m_prime = x.len() / 2;
+        let cl: ScalarField = (1..=m_prime)
+            .map(|i| x[2 * i - 1].dot_product(&y[2 * i - 2]))
+            .sum();
+        let cl = commit_to_scalar(cl, ck, tl.at(0), x[0].len());
+        let cu: ScalarField = (1..=m_prime)
+            .map(|i| x[2 * i - 2].dot_product(&y[2 * i - 1]))
+            .sum();
+        let cu = commit_to_scalar(cu, ck, tl.at(1), x[0].len());
+
+        let cl: Vec<GAffine> = vec![cl, cu];
+        Self { a, b, c, cl }
+    }
+}
+
+impl RecursiveCommitment {
+    pub fn new(
+        x: &[RowVector],
+        y: &[RowVector],
+        z: ScalarField,
+        ck: &Generators,
+        r: &RowVector,
+        s: &RowVector,
+        t: ScalarField,
+    ) -> Self {
+        let a: Vec<GAffine> = x
+            .iter()
+            .zip(r.get_vec().iter())
+            .map(|(x, r)| x.commit(ck, *r))
+            .collect();
+
+        let b: Vec<GAffine> = y
+            .iter()
+            .zip(s.get_vec().iter())
+            .map(|(y, s)| y.commit(ck, *s))
+            .collect();
+
+        let c = commit_to_scalar(z, ck, t, x[0].len());
+
+        Self { a, b, c }
     }
 }
 
