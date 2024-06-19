@@ -1,4 +1,4 @@
-##About
+## About
 
 This repo attempts to implement in Rust the zero-knowledge arguments systems proposed by Jens Groth in the following papers:
 - [x] [Groth09](https://iacr.org/archive/crypto2009/56770190/56770190.pdf)
